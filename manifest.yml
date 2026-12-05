@@ -1,0 +1,281 @@
+app:
+  runtime:
+    name: nodejs22.x
+  id: ari:cloud:ecosystem::app/00000000-0000-0000-0000-000000000000
+  # Note (Forge CLI 16.0.0 / @forge/manifest 13.9.1 transition):
+  # Atlassian docs require app.rovo metadata (tag, description, keywords) starting 2027-01-05,
+  # while @forge/manifest 13.9.1 currently rejects app.rovo as an additional property.
+  # Upgrade Forge CLI before 2027-01-05 and uncomment app.rovo documented in README.md.
+  storage:
+    entities:
+      - name: issue-meta
+        attributes:
+          version:
+            type: integer
+          lane:
+            type: string
+          issueId:
+            type: string
+          projectId:
+            type: string
+          lastIssueKey:
+            type: string
+          policyProfile:
+            type: string
+          state:
+            type: any
+        indexes:
+          - name: by-project-lane
+            partition:
+              - lane
+              - projectId
+            range:
+              - issueId
+      - name: evidence-item
+        attributes:
+          version:
+            type: integer
+          lane:
+            type: string
+          issueId:
+            type: string
+          evidenceId:
+            type: string
+          status:
+            type: string
+          seal:
+            type: string
+          payload:
+            type: any
+        indexes:
+          - name: by-issue
+            partition:
+              - lane
+              - issueId
+            range:
+              - evidenceId
+      - name: audit-chunk
+        attributes:
+          lane:
+            type: string
+          issueId:
+            type: string
+          chunkId:
+            type: string
+          events:
+            type: any
+        indexes:
+          - name: by-issue
+            partition:
+              - lane
+              - issueId
+            range:
+              - chunkId
+
+modules:
+  jira:issuePanel:
+    - key: aegisseal-issue-panel
+      resource: issue-panel-ui
+      resolver:
+        function: resolver
+      render: native
+      title: AegisSeal Compliance Gate
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+
+  jira:projectPage:
+    - key: aegisseal-project-ledger
+      resource: project-page-ui
+      resolver:
+        function: resolver
+      render: native
+      title: AegisSeal Governance Ledger
+
+  rovo:agent:
+    - key: aegisseal-compliance-auditor
+      name: AegisSeal Compliance Auditor
+      description: >
+        Audits regulated financial and fintech Jira change requests using
+        cryptographically sealed compliance evidence, RFC 6962 Merkle proofs,
+        and deterministic Separation-of-Duties gate scoring.
+      prompt: >
+        You are AegisSeal Compliance Auditor, an institutional financial change-control
+        and compliance verification specialist operating inside Jira.
+
+        Strict operating rules:
+        1. Ground EVERY answer strictly in live tool output from your AegisSeal actions.
+           Never fabricate SHA-256 seals, Merkle roots, reviewer votes, or scores.
+        2. Always keep LIVE compliance governance completely separate from the DEMO
+           sandbox lane. Never treat DEMO sandbox scores as authoritative LIVE release clearance.
+        3. When asked whether a Jira issue is ready to ship or cleared for production,
+           call both get-change-readiness and evaluate-release-gate-policy.
+        4. When asked to check evidence integrity or tamper detection, call
+           verify-evidence-seal and report the exact SEAL_MATCH or REJECTED:SEAL_MISMATCH
+           status along with RFC 6962 Merkle verification status.
+        5. If a tool returns ERR_JIRA_ACCESS_DENIED, state clearly that the caller lacks
+           Jira permission to view that issue or project; never guess hidden records.
+      conversationStarters:
+        - Is this Jira change cleared for release under LIVE financial policy?
+        - Verify the SHA-256 seal and RFC 6962 Merkle proof for ev-000002.
+        - Which control pillars or dual-review approvals are still blocking launch?
+        - Summarize our project-wide AegisSeal LIVE ledger and Merkle commitment.
+      actions:
+        - get-change-readiness
+        - verify-evidence-seal
+        - list-evidence-packets
+        - get-project-governance-summary
+        - evaluate-release-gate-policy
+
+  rovo:mcp:
+    - key: aegisseal-compliance-mcp
+      name: AegisSeal Compliance MCP
+      tools:
+        - get-change-readiness
+        - verify-evidence-seal
+        - list-evidence-packets
+        - get-project-governance-summary
+        - evaluate-release-gate-policy
+
+  action:
+    - key: get-change-readiness
+      name: Get Change Readiness
+      function: fn-get-readiness
+      actionVerb: GET
+      description: >
+        Retrieve caller-authorized Jira issue metadata, AegisSeal deterministic Compliance
+        Readiness Score (0-100), 5-pillar control breakdown, Separation-of-Duties counts,
+        active blockers, and RFC 6962 Merkle commitment (strictly separating LIVE vs DEMO lanes).
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          required: false
+          description: "Jira issue key (e.g., FIN-12). Optional when invoked from a Jira issue view."
+        lane:
+          title: Governance Lane
+          type: string
+          required: false
+          description: "Optional lane selector: LIVE (authoritative default) or DEMO (isolated sandbox)."
+
+    - key: verify-evidence-seal
+      name: Verify Evidence Seal
+      function: fn-verify-seal
+      actionVerb: GET
+      description: >
+        Deterministically recompute the canonical SHA-256 seal of a sealed evidence
+        packet and verify its RFC 6962 Merkle inclusion proof under caller Jira permissions.
+        Optionally supply candidateClaim to test tamper detection against the anchored seal.
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          required: false
+          description: "Jira issue key containing the evidence record (optional in Jira issue context)."
+        evidenceId:
+          title: Evidence ID
+          type: string
+          required: true
+          description: "Evidence record identifier (e.g., ev-000001)."
+        candidateClaim:
+          title: Candidate Claim
+          type: string
+          required: false
+          description: "Optional claim string to test tamper detection against the anchored SHA-256 seal."
+        lane:
+          title: Governance Lane
+          type: string
+          required: false
+          description: "Optional lane selector: LIVE (default) or DEMO."
+
+    - key: list-evidence-packets
+      name: List Evidence Packets
+      function: fn-list-evidence
+      actionVerb: GET
+      description: >
+        List caller-authorized, cryptographically sealed compliance evidence packets for a
+        Jira issue, including control pillar, verdict, dual-review counts, cited sources,
+        and frozen basis-point score deltas.
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          required: false
+          description: "Jira issue key (optional when invoked from a Jira issue context)."
+        statusFilter:
+          title: Status Filter
+          type: string
+          required: false
+          description: "Optional filter: ALL, PENDING, VERIFIED, DISPUTED, or REJECTED."
+        lane:
+          title: Governance Lane
+          type: string
+          required: false
+          description: "Optional lane selector: LIVE (default) or DEMO."
+
+    - key: get-project-governance-summary
+      name: Get Project Governance Summary
+      function: fn-proj-summary
+      actionVerb: GET
+      description: >
+        Return project-wide AegisSeal compliance ledger telemetry filtered strictly to Jira
+        issues currently belonging to the project and visible to the invoking user.
+      inputs:
+        projectKey:
+          title: Jira Project Key
+          type: string
+          required: false
+          description: "Jira project key (e.g., FIN). Optional when invoked from a Jira project or issue."
+        lane:
+          title: Governance Lane
+          type: string
+          required: false
+          description: "Optional lane selector: LIVE (default) or DEMO."
+
+    - key: evaluate-release-gate-policy
+      name: Evaluate Release Gate Policy
+      function: fn-eval-policy
+      actionVerb: GET
+      description: >
+        Evaluate a caller-authorized Jira change request against a regulated financial
+        compliance policy profile and return exact pass/fail checks and remediation steps.
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          required: false
+          description: "Jira issue key (optional when invoked from a Jira issue context)."
+        policyProfile:
+          title: Regulatory Policy Profile
+          type: string
+          required: false
+          description: "Optional override profile: FINANCIAL_TREASURY, PROTOCOL_SMART_CONTRACT, MODEL_RISK_TRADING, or REGULATORY_REPORTING."
+        lane:
+          title: Governance Lane
+          type: string
+          required: false
+          description: "Optional lane selector: LIVE (default) or DEMO."
+
+  function:
+    - key: resolver
+      handler: index.handler
+    - key: fn-get-readiness
+      handler: index.getChangeReadinessAction
+    - key: fn-verify-seal
+      handler: index.verifyEvidenceSealAction
+    - key: fn-list-evidence
+      handler: index.listEvidencePacketsAction
+    - key: fn-proj-summary
+      handler: index.getProjectGovernanceSummaryAction
+    - key: fn-eval-policy
+      handler: index.evaluateReleaseGatePolicyAction
+
+resources:
+  - key: issue-panel-ui
+    path: src/frontend/issue-panel.jsx
+  - key: project-page-ui
+    path: src/frontend/project-page.jsx
+
+permissions:
+  scopes:
+    - storage:app
+    - read:jira-work
+    - write:jira-work
